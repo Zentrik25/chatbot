@@ -1,3 +1,4 @@
+# main.py
 from fastapi import FastAPI, Request, HTTPException
 from dotenv import load_dotenv
 import os
@@ -7,7 +8,7 @@ import random
 # ─────────────────────────────────────
 # LOAD ENV
 # ─────────────────────────────────────
-load_dotenv()
+load_dotenv()  # loads local .env if exists
 
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN")
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
@@ -17,6 +18,13 @@ if not VERIFY_TOKEN or not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
     raise RuntimeError("Missing environment variables")
 
 app = FastAPI()
+
+# ─────────────────────────────────────
+# HEALTHCHECK
+# ─────────────────────────────────────
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 # ─────────────────────────────────────
 # WEBHOOK VERIFICATION (GET)
@@ -44,55 +52,42 @@ async def receive_message(request: Request):
     data = await request.json()
     print("📩 RAW PAYLOAD:", data)
 
+    messages = []
+
+    # Handle normal Meta webhook format
     try:
-        entries = data.get("entry", [])
-        if not entries:
-            print("⚠️ No 'entry' key in payload, ignoring")
-            return {"status": "ignored"}
-
-        for entry in entries:
-            changes = entry.get("changes", [])
-            if not changes:
-                continue
-
-            for change in changes:
-                value = change.get("value", {})
-                messages = value.get("messages")
-                if not messages:
-                    continue
-
-                for message in messages:
-                    sender = message.get("from")
-                    user_msg = extract_user_message(message)
-
-                    print("👤 FROM:", sender)
-                    print("💬 MESSAGE:", user_msg)
-
-                    reply = generate_response(user_msg)
-                    print("🧠 REPLY:", reply)
-
-                    await send_whatsapp_message(sender, reply)
-
+        entries = data.get("entry")
+        if entries:
+            for entry in entries:
+                changes = entry.get("changes", [])
+                for change in changes:
+                    value = change.get("value", {})
+                    msgs = value.get("messages", [])
+                    messages.extend(msgs)
+        else:
+            # fallback for test payload format (dashboard)
+            value = data.get("value", {})
+            msgs = value.get("messages", [])
+            messages.extend(msgs)
     except Exception as e:
-        print("❌ ERROR:", repr(e))
+        print("❌ ERROR parsing payload:", repr(e))
+        return {"status": "error"}
+
+    if not messages:
+        print("⚠️ No messages in payload, ignoring")
+        return {"status": "ignored"}
+
+    for message in messages:
+        sender = message.get("from")
+        user_msg = message.get("text", {}).get("body", "menu")
+
+        print("👤 FROM:", sender)
+        print("💬 MESSAGE:", user_msg)
+
+        reply = generate_response(user_msg)
+        await send_whatsapp_message(sender, reply)
 
     return {"status": "ok"}
-
-# ─────────────────────────────────────
-# MESSAGE PARSER
-# ─────────────────────────────────────
-def extract_user_message(message):
-    mtype = message.get("type")
-
-    if mtype == "text":
-        return message.get("text", {}).get("body", "menu")
-
-    if mtype == "interactive":
-        interactive = message.get("interactive", {})
-        if "button_reply" in interactive:
-            return interactive["button_reply"].get("title", "menu")
-
-    return "menu"
 
 # ─────────────────────────────────────
 # RESPONSE LOGIC
@@ -170,7 +165,9 @@ async def send_whatsapp_message(to, payload):
             "messaging_product": "whatsapp",
             "to": to,
             "type": "text",
-            "text": {"body": payload["body"]}
+            "text": {
+                "body": payload["body"]
+            }
         }
 
     elif payload["type"] == "buttons":
@@ -180,7 +177,9 @@ async def send_whatsapp_message(to, payload):
             "type": "interactive",
             "interactive": {
                 "type": "button",
-                "body": {"text": payload["body"]},
+                "body": {
+                    "text": payload["body"]
+                },
                 "action": {
                     "buttons": [
                         {
@@ -196,13 +195,17 @@ async def send_whatsapp_message(to, payload):
         }
 
     else:
-        print("⚠️ Unsupported payload type")
+        print("⚠️ Unsupported payload")
         return
 
-    try:
-        async with httpx.AsyncClient() as client:
-            res = await client.post(url, headers=headers, json=data)
-            print("📤 META STATUS:", res.status_code)
-            print("📤 META RESPONSE:", res.text)
-    except Exception as e:
-        print("❌ SEND ERROR:", repr(e))
+    async with httpx.AsyncClient() as client:
+        res = await client.post(url, headers=headers, json=data)
+        print("📤 META STATUS:", res.status_code)
+        print("📤 META RESPONSE:", res.text)
+
+# ─────────────────────────────────────
+# RUN LOCALLY
+# ─────────────────────────────────────
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.environ.get("PORT", 8000)), reload=True)
