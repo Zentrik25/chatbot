@@ -1,0 +1,39 @@
+# Serves OpenSEO through an existing Traefik reverse proxy, with HTTPS.
+# Add it after compose.yaml:
+#   export COMPOSE_FILE=deploy/standalone/compose.yaml:deploy/standalone/compose.traefik.yaml
+#   docker compose up -d
+#
+# Set these in deploy/standalone/.env:
+#   OPENSEO_DOMAIN        the public hostname, e.g. seo.example.com
+#   BETTER_AUTH_URL       https:// plus that hostname
+#   TRAEFIK_NETWORK       the Docker network Traefik watches (docker network ls)
+#   TRAEFIK_ENTRYPOINT    Traefik's HTTPS entry point name (often websecure)
+#   TRAEFIK_CERTRESOLVER  Traefik's certificate resolver name (often letsencrypt)
+#   PORT                  a free local port; compose.yaml still publishes nginx
+#                         on 127.0.0.1:PORT for health checks from the host
+#   OPENSEO_CPUS          optional CPU cap for the runtime (default 1), so
+#                         audits leave room for other apps on a shared server.
+#                         The crawl gateway is capped at half a CPU.
+#
+# Only the web (nginx) service joins Traefik's network. Storage, the runtime
+# and the crawl gateway stay on the private default network.
+services:
+  runtime:
+    cpus: ${OPENSEO_CPUS:-1}
+  crawl-gateway:
+    cpus: 0.5
+  web:
+    networks: [default, traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:?Set TRAEFIK_NETWORK in .env}
+      traefik.http.routers.openseo.rule: Host(`${OPENSEO_DOMAIN:?Set OPENSEO_DOMAIN in .env}`)
+      traefik.http.routers.openseo.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.openseo.tls: "true"
+      traefik.http.routers.openseo.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.openseo.service: openseo
+      traefik.http.services.openseo.loadbalancer.server.port: "80"
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:?Set TRAEFIK_NETWORK in .env}
